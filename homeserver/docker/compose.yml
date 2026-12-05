@@ -905,7 +905,7 @@ services:
       retries: 3
 
   9router:
-    image: decolua/9router:0.5.119
+    image: decolua/9router:0.5.128
     container_name: 9router
     restart: always
     networks:
