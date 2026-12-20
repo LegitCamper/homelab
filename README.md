@@ -24,6 +24,29 @@
 Once a host has already been fully set up, routine changes (e.g. editing `homeserver/docker/compose.yml` or another file under `homeserver/docker/`) don't need the full first-time-setup run. Use `--tags deploy` to just copy the compose files/secrets and run `docker compose up`:
 - `ansible-playbook -i server.tailscale.hostname, homeserver.yml --tags deploy`
 
+## Private registry images
+
+Run `ansible-vault edit secrets.env` and add all three settings. Use the registry
+hostname with an optional port, without `https://` or a path. For Gitea, use a
+token with `read:package` access to the image.
+
+```dotenv
+REGISTRY_HOST=gitea.example.com
+REGISTRY_USERNAME=your-user
+REGISTRY_TOKEN='your-pull-token'
+```
+
+Add the image under `services:` in `homeserver/docker/compose.yml`.
+
+```yaml
+  myapp:
+    image: ${REGISTRY_HOST}/owner/myapp:1.0
+```
+
+Full setup and `--tags deploy` log in as `core` before pulling images. Docker
+keeps the login on the host. Omitting all three settings skips login. To remove
+stored credentials, run `docker logout gitea.example.com` as `core` on the host.
+
 ## Native restic backups (configuration only until explicitly deployed)
 
 `homeserver-backup.yml` is a separate playbook, not part of ordinary deployment.

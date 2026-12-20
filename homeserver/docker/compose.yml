@@ -610,7 +610,7 @@ services:
     environment:
       - TZ=${TZ}
     volumes:
-      - /mnt/homelab_iscsi/private-search:/app/data:rw
+      - /mnt/homelab_iscsi/private-search:/data:rw
     networks:
       - web
     expose:

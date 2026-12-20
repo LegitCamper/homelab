@@ -6,13 +6,13 @@
     docker_override_path: "/etc/systemd/system/docker.service.d"
 
   pre_tasks:
-    - name: Put SELinux in permissive mode
+    - name: Set SELinux to permissive mode
       become: true
       ansible.posix.selinux:
         policy: targeted
         state: permissive
 
-    - name: Use directory structure for compose files
+    - name: Create Compose directories
       ansible.builtin.file:
         path: "{{ item }}"
         state: directory
@@ -21,30 +21,31 @@
         - "{{ compose_base_path }}"
         - "{{ compose_base_path }}/docker"
 
-    - name: Copy secrets file
+    - name: Copy decrypted secrets.env
       ansible.builtin.copy:
         decrypt: true
         src: secrets.env
         dest: "{{ compose_base_path }}/secrets.env"
         mode: "0600" # Secrets should be restrictive
+      diff: false
       tags: deploy
 
   tasks:
-    - name: Enable tailscale
+    - name: Enable and start Tailscale
       become: true
       ansible.builtin.systemd_service:
         name: tailscaled
         state: started
         enabled: true
 
-    - name: Create docker.service override directory
+    - name: Create the Docker systemd override directory
       become: true
       ansible.builtin.file:
         path: "{{ docker_override_path }}"
         state: directory
         mode: "0755"
 
-    - name: Configure docker.service mount dependency override
+    - name: Require storage mounts before Docker starts
       become: true
       ansible.builtin.copy:
         dest: "{{ docker_override_path }}/override.conf"
@@ -56,7 +57,7 @@
           Wants=network-online.target
       notify: Reload systemd
 
-    - name: Manage Docker services
+    - name: Disable socket activation and start Docker
       become: true
       ansible.builtin.systemd_service:
         name: "{{ item.name }}"
@@ -66,18 +67,18 @@
         - { name: "docker.socket", enabled: false, state: "stopped" }
         - { name: "docker.service", enabled: true, state: "started" }
 
-    - name: Install and configure CIFS
+    - name: Mount iSCSI and CIFS storage
       ansible.builtin.include_tasks:
         file: homeserver/tasks/cifs.yml
 
-    - name: Copy compose files
+    - name: Copy Compose files
       ansible.builtin.copy:
         src: homeserver/docker/
         dest: "{{ compose_base_path }}/docker/"
         mode: "0644"
       tags: deploy
 
-    - name: Ensure core user is in docker group
+    - name: Add core to the docker group
       become: true
       ansible.builtin.user:
         name: core
@@ -86,17 +87,55 @@
       register: user_group_update
       notify: Reboot server
 
-    - name: Flush handlers if reboot required
+    - name: Run pending handlers before Docker tasks
       ansible.builtin.meta: flush_handlers
 
-    - name: Create docker networks
+    - name: Create Docker networks
       community.docker.docker_network:
         name: "{{ item }}"
       loop:
         - web
         - internal
 
-    - name: Pull latest images
+    - name: Configure private registry access
+      tags: deploy
+      when: not ansible_check_mode
+      vars:
+        # Compose escapes literal dollars for reuse in another Compose file.
+        registry: "{{ (registry_config.stdout | replace('$$', '$') | from_json).services.registry.environment }}"
+      block:
+        - name: Read registry credentials from secrets.env
+          ansible.builtin.command:
+            cmd: >-
+              env -u REGISTRY_HOST -u REGISTRY_USERNAME -u REGISTRY_TOKEN
+              docker compose --project-name homeserver --env-file "{{ compose_base_path }}/secrets.env"
+              --file - config --format json
+            stdin: |
+              services:
+                registry:
+                  image: scratch
+                  environment:
+                    host: ${REGISTRY_HOST:-}
+                    username: ${REGISTRY_USERNAME:-}
+                    token: ${REGISTRY_TOKEN:-}
+          register: registry_config
+          changed_when: false
+          no_log: true
+
+        - name: Check for incomplete registry credentials
+          ansible.builtin.assert:
+            that: registry.values() | select | list | length in [0, 3]
+            fail_msg: Set REGISTRY_HOST, REGISTRY_USERNAME and REGISTRY_TOKEN together in secrets.env.
+
+        - name: Log in to the private registry
+          community.docker.docker_login:
+            registry_url: "{{ registry.host }}"
+            username: "{{ registry.username }}"
+            password: "{{ registry.token }}"
+          when: registry.host | length > 0
+          no_log: true
+
+    - name: Pull Compose images
       community.docker.docker_compose_v2_pull:
         project_name: homeserver
         project_src: "{{ compose_base_path }}/docker"
@@ -107,7 +146,7 @@
         policy: always
       tags: deploy
 
-    - name: Setup containers
+    - name: Start Compose services
       community.docker.docker_compose_v2:
         project_name: homeserver
         project_src: "{{ compose_base_path }}/docker"
