@@ -31,6 +31,7 @@ volumes:
   pancakeslicer-data:
   gitea-runner-data:
   gitea-runner-docker:
+  alpaca-paper-ledger:
     
 services:
   # traffic ingress from pangolin
@@ -1131,3 +1132,20 @@ services:
     cap_drop:
       - ALL
     mem_limit: 8g
+
+  alpaca-paper:
+    image: gitea.sawyer.services/sawyer/alpaca:latest
+    container_name: alpaca-paper
+    environment:
+      ALPACA_MODE: paper
+      ALLOW_ORDERS: 1
+      APCA_API_KEY_ID: ${APCA_API_KEY_ID}
+      APCA_API_SECRET_KEY: ${APCA_API_SECRET_KEY}
+      DASHBOARD_PASSWORD: ${APCA_DASHBOARD_PASSWORD}
+      CONTROL_TOKEN: ${APCA_CONTROL_TOKEN}
+    expose:
+      - 8080
+    networks:
+      - web
+    volumes: ["alpaca-paper-ledger:/state"]
+  
